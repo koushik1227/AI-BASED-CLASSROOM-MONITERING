@@ -8,12 +8,20 @@
         <h1 class="page-title">Faculty Period Audit & Presence Verification Report</h1>
         <p class="page-subtitle">FR-09: Verified in-slot presence duration, observable facial cues, and exception audit logs</p>
     </div>
-    {% if selected_session %}
-    <a href="{{ url_for('download_pdf_report', session_id=selected_session.session_id) }}" class="btn btn-primary">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-        Download Official PDF Audit Report
-    </a>
-    {% endif %}
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        {% if selected_session %}
+        <a href="{{ url_for('download_pdf_report', session_id=selected_session.session_id) }}" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+            Download Official PDF Audit Report
+        </a>
+        {% endif %}
+        {% if selected_session and current_user and current_user.role == 'ADMIN' %}
+        <button class="btn btn-danger" onclick="deleteSessionFromReport('{{ selected_session.session_id }}', '{{ selected_session.subject|escape }}')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            Delete Session Data
+        </button>
+        {% endif %}
+    </div>
 </div>
 
 <!-- Period Session Selector Bar -->
@@ -252,6 +260,28 @@ function handleOverrideSubmit(e) {
             alert(data.error || "Override failed.");
         }
     });
+}
+
+function deleteSessionFromReport(sessionId, subject) {
+    if (!confirm(`Are you sure you want to permanently delete session ${sessionId} (${subject})?\n\nAll attendance records, observation cues, and generated PDF reports for this session will be wiped.`)) {
+        return;
+    }
+
+    fetch('/api/sessions/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            alert(data.message || 'Session deleted successfully.');
+            window.location.href = "{{ url_for('sessions_view') }}";
+        } else {
+            alert(data.error || 'Failed to delete session.');
+        }
+    })
+    .catch(err => alert('Network error: ' + err));
 }
 </script>
 {% endblock %}

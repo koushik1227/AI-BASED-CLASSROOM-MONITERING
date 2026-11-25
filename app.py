@@ -649,17 +649,53 @@ def api_login():
 def delete_student():
     data = request.json or {}
     student_id = data.get('student_id')
+    mode = data.get('mode', 'permanent')  # 'permanent', 'archive', 'biometrics_only'
     if not student_id:
         return jsonify({'success': False, 'error': 'Student ID is required.'}), 400
 
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM face_encodings WHERE student_id = ?", (student_id,))
-    cursor.execute("DELETE FROM student_face_photos WHERE student_id = ?", (student_id,))
-    cursor.execute("UPDATE students SET status = 'INACTIVE', is_biometric_enrolled = 0 WHERE student_id = ?", (student_id,))
-    
-    cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('DELETE_STUDENT', ?, ?)",
-                   (session.get('user', {}).get('full_name', 'Administrator'), f"Archived Student ID {student_id} and removed its biometric face encodings"))
+    cursor.execute("SELECT student_id, name FROM students WHERE student_id = ?", (student_id,))
+    student = cursor.fetchone()
+    if not student:
+        conn.close()
+        return jsonify({'success': False, 'error': f'Student {student_id} not found.'}), 404
+
+    student_name = student['name']
+    admin_name = session.get('user', {}).get('full_name', 'Administrator')
+
+    if mode == 'permanent':
+        cursor.execute("DELETE FROM observations WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM recognition_logs WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM face_encodings WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM student_face_photos WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM attendance WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM session_roster WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM students WHERE student_id = ?", (student_id,))
+        cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('PERMANENT_DELETE_STUDENT', ?, ?)",
+                       (admin_name, f"Permanently deleted Student {student_name} ({student_id}) and all associated records"))
+        message = f"Student {student_name} ({student_id}) and all records permanently deleted."
+
+    elif mode == 'biometrics_only':
+        cursor.execute("DELETE FROM face_encodings WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM student_face_photos WHERE student_id = ?", (student_id,))
+        cursor.execute("UPDATE students SET is_biometric_enrolled = 0 WHERE student_id = ?", (student_id,))
+        cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('DELETE_BIOMETRICS', ?, ?)",
+                       (admin_name, f"Deleted biometric face templates and photo for Student {student_name} ({student_id})"))
+        message = f"Biometric templates for {student_name} ({student_id}) cleared successfully."
+
+    elif mode == 'archive':
+        cursor.execute("DELETE FROM face_encodings WHERE student_id = ?", (student_id,))
+        cursor.execute("DELETE FROM student_face_photos WHERE student_id = ?", (student_id,))
+        cursor.execute("UPDATE students SET status = 'INACTIVE', is_biometric_enrolled = 0 WHERE student_id = ?", (student_id,))
+        cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('ARCHIVE_STUDENT', ?, ?)",
+                       (admin_name, f"Archived Student {student_name} ({student_id}) and removed biometric face encodings"))
+        message = f"Student {student_name} ({student_id}) archived successfully."
+
+    else:
+        conn.close()
+        return jsonify({'success': False, 'error': f'Invalid delete mode: {mode}'}), 400
+
     conn.commit()
     conn.close()
 
@@ -668,7 +704,33 @@ def delete_student():
     camera_manager.refresh_student_map()
     camera_manager.reset_trackers()
 
-    return jsonify({'success': True, 'student_id': student_id})
+    return jsonify({'success': True, 'student_id': student_id, 'mode': mode, 'message': message})
+
+@app.route('/api/students/reactivate', methods=['POST'])
+@login_required('ADMIN')
+def reactivate_student():
+    data = request.json or {}
+    student_id = data.get('student_id')
+    if not student_id:
+        return jsonify({'success': False, 'error': 'Student ID is required.'}), 400
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT student_id, name FROM students WHERE student_id = ?", (student_id,))
+    student = cursor.fetchone()
+    if not student:
+        conn.close()
+        return jsonify({'success': False, 'error': f'Student {student_id} not found.'}), 404
+
+    cursor.execute("UPDATE students SET status = 'ACTIVE' WHERE student_id = ?", (student_id,))
+    admin_name = session.get('user', {}).get('full_name', 'Administrator')
+    cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('REACTIVATE_STUDENT', ?, ?)",
+                   (admin_name, f"Reactivated Student {student['name']} ({student_id})"))
+    conn.commit()
+    conn.close()
+
+    camera_manager.refresh_student_map()
+    return jsonify({'success': True, 'student_id': student_id, 'message': f"Student {student['name']} ({student_id}) reactivated."})
 
 @app.route('/api/students/update', methods=['POST'])
 @login_required('ADMIN')
@@ -719,18 +781,40 @@ def get_session_timeline(session_id):
 @app.route('/students')
 @login_required('ADMIN')
 def students_view():
+    status_filter = request.args.get('status', 'all').lower()
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute('''
+
+    cursor.execute("SELECT COUNT(*) FROM students WHERE status = 'ACTIVE'")
+    active_count = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM students WHERE status = 'INACTIVE'")
+    inactive_count = cursor.fetchone()[0]
+    total_count = active_count + inactive_count
+
+    if status_filter == 'active':
+        where_clause = "WHERE s.status = 'ACTIVE'"
+    elif status_filter == 'inactive':
+        where_clause = "WHERE s.status = 'INACTIVE'"
+    else:
+        where_clause = ""
+        status_filter = 'all'
+
+    cursor.execute(f'''
         SELECT s.student_id, s.name, s.department, s.section, s.class_name,
-               s.consent_status, s.created_at,
+               s.status, s.consent_status, s.created_at,
                (SELECT COUNT(*) FROM face_encodings f
                 WHERE f.student_id = s.student_id AND f.model_version = ?) AS template_count
-        FROM students s WHERE s.status = 'ACTIVE' ORDER BY s.student_id ASC
+        FROM students s {where_clause}
+        ORDER BY CASE WHEN s.status = 'ACTIVE' THEN 0 ELSE 1 END, s.student_id ASC
     ''', (FaceRecognizer.MODEL_VERSION,))
     students = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    return render_template('students.html', students=students)
+    return render_template('students.html',
+                           students=students,
+                           current_filter=status_filter,
+                           total_count=total_count,
+                           active_count=active_count,
+                           inactive_count=inactive_count)
 
 @app.route('/api/students/<student_id>/thumbnail')
 @login_required('ADMIN', 'FACULTY')
@@ -811,6 +895,144 @@ def register_student_biometric():
         'name': name,
         'samples_enrolled': reg_result['samples_enrolled']
     })
+
+@app.route('/api/sessions/delete', methods=['POST'])
+@login_required('ADMIN')
+def delete_session():
+    data = request.json or {}
+    session_id = data.get('session_id')
+    if not session_id:
+        return jsonify({'success': False, 'error': 'Session ID is required.'}), 400
+
+    global active_session
+    if active_session.get('session_id') == session_id:
+        active_session = {
+            'session_id': None,
+            'faculty_name': None,
+            'subject': None,
+            'slot_number': None,
+            'department': None,
+            'class_name': None,
+            'section': None,
+            'scheduled_start': None,
+            'scheduled_end': None,
+            'actual_start': None,
+            'date': None,
+            'min_duration_req_mins': 15,
+            'timezone': 'IST (+05:30)'
+        }
+        camera_manager.reset_trackers()
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT session_id, subject FROM sessions WHERE session_id = ?", (session_id,))
+    session_row = cursor.fetchone()
+    if not session_row:
+        conn.close()
+        return jsonify({'success': False, 'error': f'Session {session_id} not found.'}), 404
+
+    session_subject = session_row['subject']
+    admin_name = session.get('user', {}).get('full_name', 'Administrator')
+
+    cursor.execute("DELETE FROM attendance WHERE session_id = ?", (session_id,))
+    cursor.execute("DELETE FROM session_roster WHERE session_id = ?", (session_id,))
+    cursor.execute("DELETE FROM observations WHERE session_id = ?", (session_id,))
+    cursor.execute("DELETE FROM recognition_logs WHERE session_id = ?", (session_id,))
+    cursor.execute("DELETE FROM unknown_visitors WHERE session_id = ?", (session_id,))
+    cursor.execute("DELETE FROM audit_logs WHERE session_id = ?", (session_id,))
+    cursor.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+
+    cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('DELETE_SESSION', ?, ?)",
+                   (admin_name, f"Deleted Session {session_id} ({session_subject}) and all associated records"))
+
+    conn.commit()
+    conn.close()
+
+    reports_dir = os.path.join(app.root_path, 'data', 'generated_reports')
+    pdf_path = os.path.join(reports_dir, f"Report_{session_id}.pdf")
+    if os.path.exists(pdf_path):
+        try:
+            os.remove(pdf_path)
+        except Exception:
+            pass
+
+    return jsonify({'success': True, 'session_id': session_id, 'message': f"Session {session_id} deleted successfully."})
+
+
+@app.route('/api/sessions/delete_bulk', methods=['POST'])
+@login_required('ADMIN')
+def delete_sessions_bulk():
+    data = request.json or {}
+    session_ids = data.get('session_ids')
+    scope = data.get('scope')  # 'completed' or 'all'
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    if scope == 'completed':
+        cursor.execute("SELECT session_id FROM sessions WHERE status = 'COMPLETED'")
+        target_ids = [r['session_id'] for r in cursor.fetchall()]
+    elif scope == 'all':
+        cursor.execute("SELECT session_id FROM sessions")
+        target_ids = [r['session_id'] for r in cursor.fetchall()]
+    elif isinstance(session_ids, list):
+        target_ids = session_ids
+    else:
+        conn.close()
+        return jsonify({'success': False, 'error': 'Invalid bulk delete request. Specify session_ids or scope.'}), 400
+
+    if not target_ids:
+        conn.close()
+        return jsonify({'success': True, 'deleted_count': 0, 'message': 'No matching sessions to delete.'})
+
+    global active_session
+    admin_name = session.get('user', {}).get('full_name', 'Administrator')
+    reports_dir = os.path.join(app.root_path, 'data', 'generated_reports')
+
+    deleted_count = 0
+    for sid in target_ids:
+        if active_session.get('session_id') == sid:
+            active_session = {
+                'session_id': None,
+                'faculty_name': None,
+                'subject': None,
+                'slot_number': None,
+                'department': None,
+                'class_name': None,
+                'section': None,
+                'scheduled_start': None,
+                'scheduled_end': None,
+                'actual_start': None,
+                'date': None,
+                'min_duration_req_mins': 15,
+                'timezone': 'IST (+05:30)'
+            }
+            camera_manager.reset_trackers()
+
+        cursor.execute("DELETE FROM attendance WHERE session_id = ?", (sid,))
+        cursor.execute("DELETE FROM session_roster WHERE session_id = ?", (sid,))
+        cursor.execute("DELETE FROM observations WHERE session_id = ?", (sid,))
+        cursor.execute("DELETE FROM recognition_logs WHERE session_id = ?", (sid,))
+        cursor.execute("DELETE FROM unknown_visitors WHERE session_id = ?", (sid,))
+        cursor.execute("DELETE FROM audit_logs WHERE session_id = ?", (sid,))
+        cursor.execute("DELETE FROM sessions WHERE session_id = ?", (sid,))
+        deleted_count += 1
+
+        pdf_path = os.path.join(reports_dir, f"Report_{sid}.pdf")
+        if os.path.exists(pdf_path):
+            try:
+                os.remove(pdf_path)
+            except Exception:
+                pass
+
+    cursor.execute("INSERT INTO audit_logs (action, user, details) VALUES ('DELETE_SESSIONS_BULK', ?, ?)",
+                   (admin_name, f"Bulk deleted {deleted_count} sessions"))
+    conn.commit()
+    conn.close()
+
+    return jsonify({'success': True, 'deleted_count': deleted_count, 'message': f"Successfully deleted {deleted_count} session(s)."})
+
 
 @app.route('/sessions')
 @login_required('ADMIN', 'FACULTY')

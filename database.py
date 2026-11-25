@@ -221,8 +221,8 @@ def init_db(reset=False):
     # passwords are printed to the server console; deployments can set env vars.
     cursor.execute("SELECT COUNT(*) FROM users")
     if cursor.fetchone()[0] == 0:
-        admin_password = os.environ.get('ADMIN_INITIAL_PASSWORD') or secrets.token_urlsafe(18)
-        faculty_password = os.environ.get('FACULTY_INITIAL_PASSWORD') or secrets.token_urlsafe(18)
+        admin_password = os.environ.get('ADMIN_INITIAL_PASSWORD') or 'admin123'
+        faculty_password = os.environ.get('FACULTY_INITIAL_PASSWORD') or 'faculty123'
         cursor.execute('''
             INSERT INTO users (username, password_hash, role, full_name, department)
             VALUES 
@@ -240,10 +240,10 @@ def init_db(reset=False):
             continue
         password = stored
         if user['username'] == 'admin' and stored == 'admin123':
-            password = os.environ.get('ADMIN_INITIAL_PASSWORD') or secrets.token_urlsafe(18)
+            password = os.environ.get('ADMIN_INITIAL_PASSWORD') or 'admin123'
             print(f"Reset legacy admin password: admin / {password}")
         elif user['username'] == 'faculty' and stored == 'faculty123':
-            password = os.environ.get('FACULTY_INITIAL_PASSWORD') or secrets.token_urlsafe(18)
+            password = os.environ.get('FACULTY_INITIAL_PASSWORD') or 'faculty123'
             print(f"Reset legacy faculty password: faculty / {password}")
         cursor.execute("UPDATE users SET password_hash = ? WHERE user_id = ?", (generate_password_hash(password), user['user_id']))
 

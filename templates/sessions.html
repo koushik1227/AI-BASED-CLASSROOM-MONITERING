@@ -8,6 +8,12 @@
         <h1 class="page-title">Monitoring Session History</h1>
         <p class="page-subtitle">FR-08: Historical audit log of classroom monitoring sessions</p>
     </div>
+    {% if current_user and current_user.role == 'ADMIN' and sessions %}
+    <button class="btn btn-danger" onclick="openBulkDeleteModal()" style="font-size: 11px; padding: 6px 12px; display: inline-flex; align-items: center; gap: 6px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+        Clear Completed Sessions
+    </button>
+    {% endif %}
 </div>
 
 <div class="panel">
@@ -41,7 +47,7 @@
                             <span class="badge" style="background-color: var(--card-bg); color: var(--text-muted); border: 1px solid var(--panel-border);">COMPLETED</span>
                         {% endif %}
                     </td>
-                    <td>
+                    <td style="white-space: nowrap;">
                         <a href="{{ url_for('reports_view', session_id=s.session_id) }}" class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px;">
                             View Report
                         </a>
@@ -52,6 +58,11 @@
                         <a href="{{ url_for('download_pdf_report', session_id=s.session_id) }}" class="btn btn-primary" style="padding: 4px 8px; font-size: 11px; margin-left: 4px;">
                             PDF
                         </a>
+                        {% endif %}
+                        {% if current_user and current_user.role == 'ADMIN' %}
+                        <button class="btn btn-danger" style="padding: 4px 8px; font-size: 11px; margin-left: 4px;" onclick="openDeleteSessionModal('{{ s.session_id }}', '{{ s.subject|escape }}', '{{ s.date }}', '{{ s.status }}')">
+                            Delete
+                        </button>
                         {% endif %}
                     </td>
                 </tr>
@@ -86,7 +97,174 @@
     </div>
 </div>
 
+<!-- Delete Single Session Confirmation Modal -->
+<div class="modal-overlay" id="delete-session-modal">
+    <div class="modal-card" style="max-width: 520px;">
+        <div class="modal-header">
+            <div>
+                <h3 class="modal-title" style="color: var(--accent-rose);">Delete Monitoring Session</h3>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">Admin Session Deletion Confirmation</p>
+            </div>
+            <button class="close-btn" onclick="closeDeleteSessionModal()">&times;</button>
+        </div>
+
+        <div style="background: var(--bg-main); border: 1px solid var(--panel-border); border-radius: 8px; padding: 14px; margin-top: 8px;">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12px;">
+                <div>
+                    <span style="color: var(--text-muted);">Session ID:</span><br>
+                    <strong id="modal-del-session-id" style="color: var(--text-main); font-family: var(--font-mono);"></strong>
+                </div>
+                <div>
+                    <span style="color: var(--text-muted);">Subject:</span><br>
+                    <strong id="modal-del-session-subject" style="color: var(--text-main);"></strong>
+                </div>
+                <div>
+                    <span style="color: var(--text-muted);">Date:</span><br>
+                    <strong id="modal-del-session-date" style="color: var(--text-main);"></strong>
+                </div>
+                <div>
+                    <span style="color: var(--text-muted);">Status:</span><br>
+                    <span id="modal-del-session-status" class="badge"></span>
+                </div>
+            </div>
+        </div>
+
+        <div style="border-left: 3px solid var(--accent-rose); background: #fff1f2; padding: 10px 14px; border-radius: 4px; margin-top: 14px; font-size: 12px; color: #881337;">
+            <strong>Warning:</strong> Deleting this session will permanently delete all student attendance records, verified durations, observation logs, timeline audits, and generated PDF reports for this session.
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <button type="button" class="btn btn-secondary" onclick="closeDeleteSessionModal()">Cancel</button>
+            <button type="button" class="btn btn-danger" id="btn-confirm-delete-session" onclick="executeDeleteSession()">
+                Permanently Delete Session
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- Bulk Clear Completed Sessions Modal -->
+<div class="modal-overlay" id="bulk-delete-modal">
+    <div class="modal-card" style="max-width: 500px;">
+        <div class="modal-header">
+            <div>
+                <h3 class="modal-title" style="color: var(--accent-rose);">Clear Completed Sessions</h3>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">Bulk cleanup of finished session records</p>
+            </div>
+            <button class="close-btn" onclick="closeBulkDeleteModal()">&times;</button>
+        </div>
+
+        <div style="font-size: 13px; color: var(--text-main); line-height: 1.5; margin-top: 8px;">
+            Are you sure you want to delete all <strong>COMPLETED</strong> monitoring sessions?
+            <p style="font-size: 12px; color: var(--text-muted); margin-top: 8px;">
+                This will delete attendance logs, camera observation data, and generated PDF reports for all completed periods. Any ongoing ACTIVE sessions will not be affected.
+            </p>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
+            <button type="button" class="btn btn-secondary" onclick="closeBulkDeleteModal()">Cancel</button>
+            <button type="button" class="btn btn-danger" id="btn-confirm-bulk-delete" onclick="executeBulkDelete('completed')">
+                Yes, Delete Completed Sessions
+            </button>
+        </div>
+    </div>
+</div>
+
 <script>
+let targetSessionId = null;
+
+function openDeleteSessionModal(sessionId, subject, date, status) {
+    targetSessionId = sessionId;
+    document.getElementById('modal-del-session-id').innerText = sessionId;
+    document.getElementById('modal-del-session-subject').innerText = subject;
+    document.getElementById('modal-del-session-date').innerText = date;
+
+    const statusBadge = document.getElementById('modal-del-session-status');
+    statusBadge.innerText = status;
+    if (status === 'ACTIVE') {
+        statusBadge.className = 'badge badge-present';
+    } else {
+        statusBadge.className = 'badge';
+        statusBadge.style.backgroundColor = 'var(--card-bg)';
+        statusBadge.style.color = 'var(--text-muted)';
+        statusBadge.style.border = '1px solid var(--panel-border)';
+    }
+
+    document.getElementById('delete-session-modal').style.display = 'flex';
+}
+
+function closeDeleteSessionModal() {
+    targetSessionId = null;
+    document.getElementById('delete-session-modal').style.display = 'none';
+}
+
+function executeDeleteSession() {
+    if (!targetSessionId) return;
+
+    const btn = document.getElementById('btn-confirm-delete-session');
+    btn.disabled = true;
+    btn.innerText = 'Deleting Session...';
+
+    fetch('/api/sessions/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: targetSessionId })
+    })
+    .then(r => r.json())
+    .then(data => {
+        btn.disabled = false;
+        btn.innerText = 'Permanently Delete Session';
+        closeDeleteSessionModal();
+        if (data.success) {
+            alert(data.message || 'Session deleted successfully.');
+            window.location.reload();
+        } else {
+            alert(data.error || 'Failed to delete session.');
+        }
+    })
+    .catch(err => {
+        btn.disabled = false;
+        btn.innerText = 'Permanently Delete Session';
+        alert('Network error: ' + err);
+    });
+}
+
+function openBulkDeleteModal() {
+    document.getElementById('bulk-delete-modal').style.display = 'flex';
+}
+
+function closeBulkDeleteModal() {
+    document.getElementById('bulk-delete-modal').style.display = 'none';
+}
+
+function executeBulkDelete(scope) {
+    const btn = document.getElementById('btn-confirm-bulk-delete');
+    btn.disabled = true;
+    btn.innerText = 'Deleting Sessions...';
+
+    fetch('/api/sessions/delete_bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: scope })
+    })
+    .then(r => r.json())
+    .then(data => {
+        btn.disabled = false;
+        btn.innerText = 'Yes, Delete Completed Sessions';
+        closeBulkDeleteModal();
+        if (data.success) {
+            alert(data.message || `Deleted ${data.deleted_count} sessions.`);
+            window.location.reload();
+        } else {
+            alert(data.error || 'Failed to clear completed sessions.');
+        }
+    })
+    .catch(err => {
+        btn.disabled = false;
+        btn.innerText = 'Yes, Delete Completed Sessions';
+        alert('Network error: ' + err);
+    });
+}
+
 function openReplayModal(sessionId) {
     document.getElementById('replay-modal-title').innerText = `Session Replay: ${sessionId}`;
     document.getElementById('replay-modal').style.display = 'flex';
